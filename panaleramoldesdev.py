@@ -17,6 +17,7 @@ from modulos import reportes
 from modulos.modulo_desempenio import render_modulo_desempenio
 from modulos.campanas import render_modulo_campanas
 from modulos.presupuestos import render_modulo_presupuestos
+import urllib.request
 
 # --- CONFIGURACIÓN DE CONEXIÓN ---
 # Cargamos los datos de forma segura desde secrets.toml
@@ -764,92 +765,156 @@ else:
         st.text_area("📋 Copiar para WhatsApp:", value=texto_whatsapp, height=200, key=f"area_txt_wsp_{fecha}")
     
     def extraer_coords_desde_link(link):
-        # Busca el patrón @-XX.XXXX,-YY.YYYY en el link
-        match = re.search(r'@(-?\d+\.\d+),(-?\d+\.\d+)', link)
-        if match:
-            return float(match.group(1)), float(match.group(2))
-        return None # Si no encuentra nada
+        if not link or not isinstance(link, str):
+            return None
+        url = link.strip()
+        if not url:
+            return None
+    
+        # 1. Si es link acortado (maps.app.goo.gl / goo.gl / bit.ly), seguimos redirección
+        if any(dom in url.lower() for dom in ("maps.app.goo.gl", "goo.gl/maps", "g.co/kgs")):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    url = resp.geturl()
+            except Exception:
+                pass
+    
+        # 2. PRIORIDAD 1: Pin exacto del marcador (!3dLAT!4dLON)
+        match_pin = re.search(r'!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)', url)
+        if match_pin:
+            return float(match_pin.group(1)), float(match_pin.group(2))
+    
+        # 3. PRIORIDAD 2: Parámetros explícitos (?q=LAT,LON o ll=LAT,LON o destination=LAT,LON)
+        match_q = re.search(r'[?&](?:q|ll|query|destination)=(-?\d+\.\d+)(?:%2C|,)\s*(-?\d+\.\d+)', url)
+        if match_q:
+            return float(match_q.group(1)), float(match_q.group(2))
+    
+        # 4. PRIORIDAD 3: Ruta /place/LAT,LON o /search/LAT,LON
+        match_place = re.search(r'/(?:place|search)/(-?\d+\.\d+),\s*(-?\d+\.\d+)', url)
+        if match_place:
+            return float(match_place.group(1)), float(match_place.group(2))
+    
+        # 5. PRIORIDAD 4 (Fallback): Centro de cámara (@LAT,LON)
+        match_cam = re.search(r'@(-?\d+\.\d+),(-?\d+\.\d+)', url)
+        if match_cam:
+            return float(match_cam.group(1)), float(match_cam.group(2))
+    
+        return None
+    
+    
+    def render_preview_mapa_link(link, titulo="Vista previa ubicación"):
+        if not link or not str(link).strip():
+            return
+        coords = extraer_coords_desde_link(link)
+        if not coords:
+            st.error("⚠️ No se pudieron detectar coordenadas válidas en este link. Verificá que sea un enlace de Google Maps con ubicación marcada.")
+            return
+    
+        lat, lon = coords
+        st.success(f"📍 Coordenadas detectadas ({titulo}): **{lat:.6f}, {lon:.6f}**")
+        df_prev = pd.DataFrame([{"lat": lat, "lon": lon, "label": titulo}])
+        st.pydeck_chart(
+            pdk.Deck(
+                map_style=None,
+                initial_view_state=pdk.ViewState(
+                    latitude=lat,
+                    longitude=lon,
+                    zoom=15,
+                    pitch=0,
+                ),
+                layers=[
+                    pdk.Layer(
+                        "ScatterplotLayer",
+                        df_prev,
+                        get_position="[lon, lat]",
+                        get_color="[220, 30, 0, 210]",
+                        get_radius=45,
+                    ),
+                ],
+            ),
+            height=200,
+            use_container_width=True,
+        )
 
     # --- DIÁLOGO DE ALTA RÁPIDA ---
     @st.dialog("➕ Nuevo Cliente Rápido")
     def abrir_alta_cliente_rapida():
-        with st.form("form_nuevo_cliente_rapido"):
-            nombre = st.text_input("Nombre")
-            apellido = st.text_input("Apellido")
-            # 🔥 NUEVO CAMPO: Agregado para empresas en el diálogo rápido
-            razon_social = st.text_input("Razón Social")
-            telefono = st.text_input("Teléfono* (10 dígitos)", max_chars=10)
-            dir1 = st.text_input("Dirección 1*")
-            link1 = st.text_input("Link Dirección 1 (Google Maps)")
-            zona = st.selectbox("Zona*", ["NORTE", "SUR", "CENTRO", "ESTE", "OESTE", "SANLO CHICO"])
+        nombre = st.text_input("Nombre", key="ncr_nombre")
+        apellido = st.text_input("Apellido", key="ncr_apellido")
+        razon_social = st.text_input("Razón Social", key="ncr_razon")
+        telefono = st.text_input("Teléfono* (10 dígitos)", max_chars=10, key="ncr_tel")
+        dir1 = st.text_input("Dirección 1*", key="ncr_dir1")
+        link1 = st.text_input("Link Dirección 1 (Google Maps)", placeholder="Pegá el link y presioná Enter...", key="ncr_link1")
+        if link1.strip():
+            render_preview_mapa_link(link1, "Dirección 1")
+        zona = st.selectbox("Zona*", ["NORTE", "SUR", "CENTRO", "ESTE", "OESTE", "SANLO CHICO"], key="ncr_zona")
+        
+        if st.button("💾 Guardar Cliente", type="primary", key="btn_guardar_cliente_rapido"):
+            tiene_datos_persona = bool(nombre and apellido)
+            tiene_razon_social = bool(razon_social)
             
-            submitted = st.form_submit_button("Guardar Cliente")
-            if submitted:
-                # 🔥 VALIDACIÓN CONDICIONAL HOMOLOGADA: (Nombre y Apellido) O (Razón Social)
-                tiene_datos_persona = bool(nombre and apellido)
-                tiene_razon_social = bool(razon_social)
-                
-                if not (tiene_datos_persona or tiene_razon_social):
-                    st.error("⚠️ Debes completar obligatoriamente el 'Nombre y Apellido' o la 'Razón Social'.")
-                elif not all([telefono, dir1]):
-                    st.error("⚠️ El 'Teléfono' y la 'Dirección 1' son campos obligatorios.")
-                else:
-                    try:
-                        # VALIDACIÓN: Consulta directa a Supabase en tiempo real
-                        existe_telefono = db.table("CLIENTES").select("ID_Cliente").eq("Telefono", str(telefono)).execute().data
+            if not (tiene_datos_persona or tiene_razon_social):
+                st.error("⚠️ Debes completar obligatoriamente el 'Nombre y Apellido' o la 'Razón Social'.")
+            elif not all([telefono, dir1]):
+                st.error("⚠️ El 'Teléfono' y la 'Dirección 1' son campos obligatorios.")
+            elif link1.strip() and extraer_coords_desde_link(link1) is None:
+                st.error("⚠️ El Link de Google Maps no contiene coordenadas válidas. Revisalo antes de guardar.")
+            else:
+                try:
+                    existe_telefono = db.table("CLIENTES").select("ID_Cliente").eq("Telefono", str(telefono)).execute().data
+                    
+                    if existe_telefono:
+                        st.error("⚠️ Ya existe un cliente con este teléfono!")
+                    else:
+                        tipo_detectado = "EMPRESA/ORGANISMO" if tiene_razon_social else "CONSUMIDOR FINAL"
                         
-                        if existe_telefono:
-                            st.error("⚠️ Ya existe un cliente con este teléfono!")
-                        else:
-                            # Asignamos dinámicamente el tipo comercial según los datos ingresados
-                            tipo_detectado = "EMPRESA/ORGANISMO" if tiene_razon_social else "CONSUMIDOR FINAL"
-                            
-                            nuevo_cliente = {
-                                "Nombre": nombre.upper() if nombre else "N/A", 
-                                "Apellido": apellido.upper() if apellido else "N/A",
-                                "Razón Social": razon_social.upper() if razon_social else "",
-                                "Telefono": telefono, 
-                                "Direccion_1": dir1.upper(),
-                                "Link_Direccion_1": link1,
-                                "Zona": zona, 
-                                "Tipo_Cliente": tipo_detectado
-                            }
-                            
-                            # 1. Insertamos el cliente y capturamos la respuesta
-                            resultado = db.table("CLIENTES").insert(nuevo_cliente).execute()
-                            
-                            # 2. Obtenemos el ID generado
-                            id_cliente_generado = "N/A"
-                            if resultado.data:
-                                id_cliente_generado = resultado.data[0].get('ID_Cliente', resultado.data[0].get('id', 'N/A'))
-                            
-                            # 3. Recuperamos el usuario logueado
-                            usuario_logueado = st.session_state.get('usuario_actual', 'Desconocido')
-                            
-                            # 4. 🔥 LOG DE AUDITORÍA ACTUALIZADO
-                            log_auditoria(
-                                tabla="CLIENTES",
-                                accion="INSERT",
-                                id_entidad=id_cliente_generado,
-                                detalles={
-                                    "operacion": "Alta de Cliente Rápida",
-                                    "datos_cliente": {
-                                        "nombre_completo": f"{apellido.upper()}, {nombre.upper()}" if tiene_datos_persona else "N/A",
-                                        "razon_social": razon_social.upper() if razon_social else "N/A",
-                                        "telefono": telefono,
-                                        "zona": zona,
-                                        "tipo_cliente": tipo_detectado,
-                                        "direccion_principal": dir1.upper()
-                                    }
-                                },
-                                usuario=usuario_logueado
-                            )
-                            
-                            st.success("✅ Cliente guardado!")
-                            st.rerun()
-                            
-                    except Exception as e:
-                        st.error(f"Error al procesar la solicitud: {e}")
+                        nuevo_cliente = {
+                            "Nombre": nombre.upper() if nombre else "N/A", 
+                            "Apellido": apellido.upper() if apellido else "N/A",
+                            "Razón Social": razon_social.upper() if razon_social else "",
+                            "Telefono": telefono, 
+                            "Direccion_1": dir1.upper(),
+                            "Link_Direccion_1": link1.strip(), 
+                            "Zona": zona, 
+                            "Tipo_Cliente": tipo_detectado
+                        }
+                        
+                        resultado = db.table("CLIENTES").insert(nuevo_cliente).execute()
+                        
+                        id_cliente_generado = "N/A"
+                        if resultado.data:
+                            id_cliente_generado = resultado.data[0].get('ID_Cliente', resultado.data[0].get('id', 'N/A'))
+                        
+                        usuario_logueado = st.session_state.get('usuario_actual', 'Desconocido')
+                        
+                        log_auditoria(
+                            tabla="CLIENTES",
+                            accion="INSERT",
+                            id_entidad=id_cliente_generado,
+                            detalles={
+                                "operacion": "Alta de Cliente Rápida",
+                                "datos_cliente": {
+                                    "nombre_completo": f"{apellido.upper()}, {nombre.upper()}" if tiene_datos_persona else "N/A",
+                                    "razon_social": razon_social.upper() if razon_social else "N/A",
+                                    "telefono": telefono,
+                                    "zona": zona,
+                                    "tipo_cliente": tipo_detectado,
+                                    "direccion_principal": dir1.upper()
+                                }
+                            },
+                            usuario=usuario_logueado
+                        )
+
+                        for k_limpiar in ["ncr_nombre", "ncr_apellido", "ncr_razon", "ncr_tel", "ncr_dir1", "ncr_link1", "ncr_zona"]:
+                            if k_limpiar in st.session_state:
+                                del st.session_state[k_limpiar]
+                        
+                        st.success("✅ Cliente guardado!")
+                        st.rerun()
+                        
+                except Exception as e:
+                    st.error(f"Error al procesar la solicitud: {e}")
                         
     @st.dialog("➕ Asignar Nueva Gift Card")
     def abrir_asignacion_gift_card(id_cliente, nombre_cliente):
@@ -2741,17 +2806,23 @@ else:
             with col_f2:
                 if st.button("⏳ GUARDAR COMO PENDIENTE", width='stretch'):
                     import json
-                    import re
                     
                     try:
                         lat, lng = None, None
-                        link = st.session_state.link_maps_entrega
-                        if link:
-                            coords = re.findall(r'@(-?\d+\.\d+),(-?\d+\.\d+)', link)
+                        link = st.session_state.get("link_maps_entrega", "N/A")
+                        if link and link != "N/A":
+                            coords = extraer_coords_desde_link(link)
                             if coords:
-                                lat, lng = float(coords[0][0]), float(coords[0][1])
+                                lat, lng = coords
         
-                        desglose_pagos = " | ".join([f"{p['metodo']}: ${p['monto']:,.0f}" for p in st.session_state.pagos_split])
+                        partes_pago_pend = []
+                        for p in st.session_state.pagos_split:
+                            nro_op = str(p.get("nro_operacion", "")).strip()
+                            if nro_op:
+                                partes_pago_pend.append(f"{p['metodo']} (Op: {nro_op}): ${p['monto']:,.0f}")
+                            else:
+                                partes_pago_pend.append(f"{p['metodo']}: ${p['monto']:,.0f}")
+                        desglose_pagos = " | ".join(partes_pago_pend)
         
                         data_to_save = {
                             "Fecha": datetime.now().strftime('%Y-%m-%d'),
@@ -2783,7 +2854,7 @@ else:
                             st.toast("Venta guardada como nuevo pendiente", icon="⏳")
         
                         st.session_state.carrito_vta = []
-                        st.session_state.pagos_split = [{"metodo": "Efectivo", "monto": 0.0}]
+                        st.session_state.pagos_split = [{"metodo": "Efectivo", "monto": 0.0, "nro_operacion": ""}]
                         st.session_state.observaciones_entrega = ""
                         if 'id_pendiente_cargado' in st.session_state:
                             del st.session_state.id_pendiente_cargado
@@ -2846,94 +2917,104 @@ else:
                     st.dataframe(df_clientes, width='stretch')
             
         with tab_nuevo:
-            with st.form("form_nuevo_cliente"):
-                c1, c2 = st.columns(2)
-                with c1:
-                    nombre = st.text_input("Nombre*")
-                    apellido = st.text_input("Apellido*")
-                    dni = st.text_input("DNI", max_chars=8)
-                    cuit = st.text_input("CUIT", max_chars=13)
-                    # 🔥 NUEVO CAMPO: Agregado directamente al formulario de alta
-                    razon_social = st.text_input("Razón Social")
-                    telefono = st.text_input("Teléfono* (10 dígitos)", max_chars=10)
-                with c2:
-                    dir1 = st.text_input("Dirección 1*")
-                    link1 = st.text_input("Link Dirección 1")
-                    dir2 = st.text_input("Dirección 2")
-                    link2 = st.text_input("Link Dirección 2")
-                    dir3 = st.text_input("Dirección 3")
-                    link3 = st.text_input("Link Dirección 3")
-                    zona = st.selectbox("Zona*", ["NORTE", "SUR", "CENTRO", "ESTE", "OESTE", "SANLO CHICO"])
-                    tipo = st.selectbox("Tipo Cliente", ["CONSUMIDOR FINAL", "MAYORISTA", "EMPRESA/ORGANISMO"])
+            c1, c2 = st.columns(2)
+            with c1:
+                nombre = st.text_input("Nombre*", key="nc_nombre")
+                apellido = st.text_input("Apellido*", key="nc_apellido")
+                dni = st.text_input("DNI", max_chars=8, key="nc_dni")
+                cuit = st.text_input("CUIT", max_chars=13, key="nc_cuit")
+                razon_social = st.text_input("Razón Social", key="nc_razon")
+                telefono = st.text_input("Teléfono* (10 dígitos)", max_chars=10, key="nc_tel")
+                zona = st.selectbox("Zona*", ["NORTE", "SUR", "CENTRO", "ESTE", "OESTE", "SANLO CHICO"], key="nc_zona")
+                tipo = st.selectbox("Tipo Cliente", ["CONSUMIDOR FINAL", "MAYORISTA", "EMPRESA/ORGANISMO"], key="nc_tipo")
+            with c2:
+                dir1 = st.text_input("Dirección 1*", key="nc_dir1")
+                link1 = st.text_input("Link Dirección 1", placeholder="Pegá el link de Google Maps y presioná Enter...", key="nc_link1")
+                if link1.strip():
+                    render_preview_mapa_link(link1, "Dirección 1")
+
+                dir2 = st.text_input("Dirección 2", key="nc_dir2")
+                link2 = st.text_input("Link Dirección 2", placeholder="Pegá el link de Google Maps...", key="nc_link2")
+                if link2.strip():
+                    render_preview_mapa_link(link2, "Dirección 2")
+
+                dir3 = st.text_input("Dirección 3", key="nc_dir3")
+                link3 = st.text_input("Link Dirección 3", placeholder="Pegá el link de Google Maps...", key="nc_link3")
+                if link3.strip():
+                    render_preview_mapa_link(link3, "Dirección 3")
+            
+            if st.button("💾 Guardar Cliente", type="primary", key="btn_guardar_nuevo_cliente"):
+                tiene_datos_persona = bool(nombre and apellido)
+                tiene_razon_social = bool(razon_social)
                 
-                submitted = st.form_submit_button("Guardar Cliente")
-                
-                if submitted:
-                    # 🔥 NUEVA VALIDACIÓN CONDICIONAL: (Nombre y Apellido) O (Razón Social)
-                    tiene_datos_persona = bool(nombre and apellido)
-                    tiene_razon_social = bool(razon_social)
+                if not (tiene_datos_persona or tiene_razon_social):
+                    st.error("⚠️ Debes completar obligatoriamente el 'Nombre y Apellido' o la 'Razón Social'.")
+                elif not all([telefono, dir1]):
+                    st.error("⚠️ El 'Teléfono' y la 'Dirección 1' son campos obligatorios para cualquier cliente.")
+                elif telefono in df_clientes['Telefono'].astype(str).values:
+                    st.error("⚠️ Ya existe un cliente con este teléfono!")
+                elif link1.strip() and extraer_coords_desde_link(link1) is None:
+                    st.error("⚠️ El Link de Dirección 1 no contiene coordenadas válidas de Google Maps. Revisalo antes de guardar.")
+                elif link2.strip() and extraer_coords_desde_link(link2) is None:
+                    st.error("⚠️ El Link de Dirección 2 no contiene coordenadas válidas de Google Maps.")
+                elif link3.strip() and extraer_coords_desde_link(link3) is None:
+                    st.error("⚠️ El Link de Dirección 3 no contiene coordenadas válidas de Google Maps.")
+                else:
+                    nuevo_cliente = {
+                        "Nombre": nombre.upper() if nombre else "N/A",
+                        "Apellido": apellido.upper() if apellido else "N/A",
+                        "DNI": dni,
+                        "CUIT": cuit, 
+                        "Razón Social": razon_social.upper() if razon_social else "",
+                        "Telefono": telefono, 
+                        "Direccion_1": dir1.upper(),
+                        "Direccion_2": dir2.upper(), 
+                        "Direccion_3": dir3.upper(),
+                        "Link_Direccion_1": link1.strip(), 
+                        "Link_Direccion_2": link2.strip(),
+                        "Link_Direccion_3": link3.strip(), 
+                        "Zona": zona, 
+                        "Tipo_Cliente": tipo
+                    }
                     
-                    if not (tiene_datos_persona or tiene_razon_social):
-                        st.error("⚠️ Debes completar obligatoriamente el 'Nombre y Apellido' o la 'Razón Social'.")
-                    elif not all([telefono, dir1]):
-                        st.error("⚠️ El 'Teléfono' y la 'Dirección 1' son campos obligatorios para cualquier cliente.")
-                    elif telefono in df_clientes['Telefono'].astype(str).values:
-                        st.error("⚠️ Ya existe un cliente con este teléfono!")
-                    else:
-                        # Proceder al guardado en Supabase...
-                        nuevo_cliente = {
-                            "Nombre": nombre.upper() if nombre else "N/A", # Si es empresa, guardamos N/A de forma limpia
-                            "Apellido": apellido.upper() if apellido else "N/A",
-                            "DNI": dni,
-                            "CUIT": cuit, 
-                            "Razón Social": razon_social.upper() if razon_social else "",
-                            "Telefono": telefono, 
-                            "Direccion_1": dir1.upper(),
-                            "Direccion_2": dir2.upper(), 
-                            "Direccion_3": dir3.upper(),
-                            "Link_Direccion_1": link1, 
-                            "Link_Direccion_2": link2,
-                            "Link_Direccion_3": link3, 
-                            "Zona": zona, 
-                            "Tipo_Cliente": tipo
-                        }
+                    try:
+                        resultado = db.table("CLIENTES").insert(nuevo_cliente).execute()
                         
-                        try:
-                            # 1. Insertamos el cliente y capturamos la respuesta de Supabase
-                            resultado = db.table("CLIENTES").insert(nuevo_cliente).execute()
-                            
-                            id_cliente_generado = "N/A"
-                            if resultado.data:
-                                id_cliente_generado = resultado.data[0].get('ID_Cliente', resultado.data[0].get('id', 'N/A'))
-                            
-                            # 2. Recuperamos el usuario logueado
-                            usuario_logueado = st.session_state.get('usuario_actual', 'Desconocido')
-                            
-                            # 3. 🔥 LOG DE AUDITORÍA (Alta de Cliente con Razón Social)
-                            log_auditoria(
-                                tabla="CLIENTES",
-                                accion="INSERT",
-                                id_entidad=id_cliente_generado,
-                                detalles={
-                                    "operacion": "Alta de Cliente",
-                                    "datos_cliente": {
-                                        "nombre_completo": f"{apellido.upper()}, {nombre.upper()}",
-                                        "razon_social": razon_social.upper() if razon_social else "N/A",
-                                        "telefono": telefono,
-                                        "dni_cuit": cuit if cuit else dni,
-                                        "zona": zona,
-                                        "tipo_cliente": tipo,
-                                        "direccion_principal": dir1.upper()
-                                    }
-                                },
-                                usuario=usuario_logueado
-                            )
-                            
-                            st.success("✅ Cliente cargado!")
-                            st.rerun()
-                            
-                        except Exception as e:
-                            st.error(f"Error al guardar el cliente o registrar auditoría: {e}")
+                        id_cliente_generado = "N/A"
+                        if resultado.data:
+                            id_cliente_generado = resultado.data[0].get('ID_Cliente', resultado.data[0].get('id', 'N/A'))
+                        
+                        usuario_logueado = st.session_state.get('usuario_actual', 'Desconocido')
+                        
+                        log_auditoria(
+                            tabla="CLIENTES",
+                            accion="INSERT",
+                            id_entidad=id_cliente_generado,
+                            detalles={
+                                "operacion": "Alta de Cliente",
+                                "datos_cliente": {
+                                    "nombre_completo": f"{apellido.upper()}, {nombre.upper()}",
+                                    "razon_social": razon_social.upper() if razon_social else "N/A",
+                                    "telefono": telefono,
+                                    "dni_cuit": cuit if cuit else dni,
+                                    "zona": zona,
+                                    "tipo_cliente": tipo,
+                                    "direccion_principal": dir1.upper()
+                                }
+                            },
+                            usuario=usuario_logueado
+                        )
+                        
+                        # Limpiamos los inputs del formulario antes de recargar
+                        for k_limpiar in ["nc_nombre", "nc_apellido", "nc_dni", "nc_cuit", "nc_razon", "nc_tel", "nc_dir1", "nc_link1", "nc_dir2", "nc_link2", "nc_dir3", "nc_link3"]:
+                            if k_limpiar in st.session_state:
+                                del st.session_state[k_limpiar]
+
+                        st.success("✅ Cliente cargado!")
+                        st.rerun()
+                        
+                    except Exception as e:
+                        st.error(f"Error al guardar el cliente o registrar auditoría: {e}")
                             
         if tab_modificar is not None:
             with tab_modificar:
