@@ -3468,6 +3468,12 @@ else:
             raw_tam_pk = [tp for tp in df_base.get('Tamanio_Paquete', pd.Series()).dropna().unique().tolist() if str(tp).strip()]
             tam_pk_ordenados = sorted(raw_tam_pk, key=lambda x: orden_tam_ref.index(str(x).upper()) if str(x).upper() in orden_tam_ref else 99)
             list_tam_pk = ["Todos"] + tam_pk_ordenados if 'Tamanio_Paquete' in df_base.columns else ["Todos"]
+
+            # 5b. Tipo de Pañal (Con Abrojo / Pants)
+            orden_tipo_ref = ["CON ABROJO", "PANTS"]
+            raw_tipos = [tp for tp in df_base.get('Tipo', pd.Series()).dropna().unique().tolist() if str(tp).strip()]
+            tipos_ordenados = sorted(raw_tipos, key=lambda x: orden_tipo_ref.index(str(x).upper()) if str(x).upper() in orden_tipo_ref else 99)
+            list_tipos = ["Todos"] + tipos_ordenados if 'Tipo' in df_base.columns else ["Todos"]
         
             # 6. Etapa (Orden específico: Etapa 1, Etapa 2, Etapa 3, Etapa 4, Común / Toda la familia)
             orden_etapa_ref = ["ETAPA 1", "ETAPA 2", "ETAPA 3", "ETAPA 4", "ESCOLAR", "COMÚN / TODA LA FAMILIA", "COMUN / TODA LA FAMILIA"]
@@ -3483,18 +3489,16 @@ else:
             import re
             def sort_key_presentacion(p_str):
                 p_upper = str(p_str).upper().strip()
-                # ml / lt primero (prioridad 0)
                 if "ML" in p_upper or "LT" in p_upper:
                     val_match = re.search(r'(\d+[\.,]?\d*)', p_upper)
                     val = float(val_match.group(1).replace(',', '.')) if val_match else 0
-                    if "LT" in p_upper and val < 10:  # Convertimos Lt a ml equivalentes para ordenación
+                    if "LT" in p_upper and val < 10:
                         val = val * 1000
                     return (0, val)
-                # grs / kg después (prioridad 1)
                 elif "GRS" in p_upper or "GR" in p_upper or "KG" in p_upper:
                     val_match = re.search(r'(\d+[\.,]?\d*)', p_upper)
                     val = float(val_match.group(1).replace(',', '.')) if val_match else 0
-                    if "KG" in p_upper and val < 10:  # Convertimos Kg a gramos equivalentes para ordenación
+                    if "KG" in p_upper and val < 10:
                         val = val * 1000
                     return (1, val)
                 else:
@@ -3511,18 +3515,19 @@ else:
         
             # --- FILTROS ESPECÍFICOS / AVANZADOS ---
             st.markdown("##### ⚙️ Filtros Especiales (Pañales & Leches)")
-            fa1, fa2, fa3 = st.columns(3)
-            fa4, fa5, fa6 = st.columns(3)
+            fa1, fa2, fa3, fa4 = st.columns(4)
+            fl1, fl2, fl3 = st.columns(3)
         
             # Fila 1: Atributos de Pañales
             filtro_talle = fa1.selectbox("Talle", list_talles, key="f_talle_tab")
             filtro_linea = fa2.selectbox("Línea", list_lineas, key="f_linea_tab")
-            filtro_tam_pk = fa3.selectbox("Tamaño Paquete", list_tam_pk, key="f_tam_pk_tab")
+            filtro_tipo = fa3.selectbox("Tipo (Pañal)", list_tipos, key="f_tipo_tab")
+            filtro_tam_pk = fa4.selectbox("Tamaño Paquete", list_tam_pk, key="f_tam_pk_tab")
         
             # Fila 2: Atributos de Leches
-            filtro_etapa = fa4.selectbox("Etapa (Leche)", list_etapas, key="f_etapa_tab")
-            filtro_formato = fa5.selectbox("Formato Leche", list_formato, key="f_formato_tab")
-            filtro_presentacion = fa6.selectbox("Presentación", list_presentacion, key="f_pres_tab")
+            filtro_etapa = fl1.selectbox("Etapa (Leche)", list_etapas, key="f_etapa_tab")
+            filtro_formato = fl2.selectbox("Formato Leche", list_formato, key="f_formato_tab")
+            filtro_presentacion = fl3.selectbox("Presentación", list_presentacion, key="f_pres_tab")
         
             df_filtrado = df_base.copy()
         
@@ -3557,6 +3562,8 @@ else:
                 df_filtrado = df_filtrado[df_filtrado['Talle'] == filtro_talle]
             if filtro_linea != "Todos" and 'Linea' in df_filtrado.columns:
                 df_filtrado = df_filtrado[df_filtrado['Linea'] == filtro_linea]
+            if filtro_tipo != "Todos" and 'Tipo' in df_filtrado.columns:
+                df_filtrado = df_filtrado[df_filtrado['Tipo'] == filtro_tipo]
             if filtro_tam_pk != "Todos" and 'Tamanio_Paquete' in df_filtrado.columns:
                 df_filtrado = df_filtrado[df_filtrado['Tamanio_Paquete'] == filtro_tam_pk]
             if filtro_etapa != "Todos" and 'Etapa' in df_filtrado.columns:
@@ -3576,15 +3583,12 @@ else:
             # 📊 RESUMEN / VALORIZACIÓN DE STOCK (SOLO ADMINISTRADOR)
             # -------------------------------------------------------------
             if st.session_state.get('rol') == "Administrador":
-                # Aseguramos conversión limpia a tipos numéricos para el cálculo
                 precio_col = pd.to_numeric(df_filtrado.get('Precio_1', 0), errors='coerce').fillna(0)
                 stock_col = pd.to_numeric(df_filtrado.get('Stock_Actual', 0), errors='coerce').fillna(0)
                 
-                # Sumatoria total: Precio_1 * Stock_Actual
                 total_valorizado = (precio_col * stock_col).sum()
                 total_unidades = stock_col.sum()
                 
-                # Muestra visual con métricas de Streamlit
                 m1, m2 = st.columns(2)
                 m1.metric("💰 Valor Total del Stock (Filtrado)", f"${total_valorizado:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
                 m2.metric("📦 Cantidad Total de Unidades", f"{int(total_unidades):,}".replace(",", "."))
@@ -3592,7 +3596,7 @@ else:
 
             # Ajuste de columnas visibles según el rol
             if st.session_state.rol != "Administrador":
-                cols_vendedor = ['Nombre', 'Precio_1', 'Precio_2', 'Precio_3', 'Talle', 'Linea', 'Etapa', 'Formato_Leche', 'Presentacion']
+                cols_vendedor = ['Nombre', 'Precio_1', 'Precio_2', 'Precio_3', 'Talle', 'Linea', 'Tipo', 'Etapa', 'Formato_Leche', 'Presentacion']
                 df_filtrado = df_filtrado[[c for c in cols_vendedor if c in df_filtrado.columns]]
             else:
                 df_filtrado = df_filtrado.drop(columns=['Stock_Reservado', 'Stock_Disponible'], errors='ignore')
