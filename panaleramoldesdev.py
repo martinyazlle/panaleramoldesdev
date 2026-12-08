@@ -1708,13 +1708,39 @@ else:
         def abrir_pendientes():
             import json
             import re
-        
-            def limpiar_monto(texto):
-                solo_numeros = re.sub(r"[^\d.]", "", texto.replace(",", ""))
-                try:
-                    return float(solo_numeros)
-                except:
-                    return 0.0
+
+            def calcular_total_pendiente(venta_row):
+                # 1. Fuente principal y exacta: sumar subtotales del carrito en Detalle_JSON
+                raw_det = venta_row.get("Detalle_JSON")
+                if raw_det:
+                    try:
+                        items = json.loads(raw_det) if isinstance(raw_det, str) else raw_det
+                        if isinstance(items, list) and items:
+                            return sum(float(it.get("subtotal", 0)) for it in items)
+                    except Exception:
+                        pass
+
+                # 2. Fallback: sumar montos estructurados en Pagos_JSON
+                raw_pag = venta_row.get("Pagos_JSON")
+                if raw_pag:
+                    try:
+                        pagos = json.loads(raw_pag) if isinstance(raw_pag, str) else raw_pag
+                        if isinstance(pagos, list) and pagos:
+                            total_p = sum(float(p.get("monto", 0)) for p in pagos)
+                            if total_p > 0:
+                                return total_p
+                    except Exception:
+                        pass
+
+                # 3. Último fallback: extraer solo cifras precedidas por '$' en Metodo_Pago
+                texto = str(venta_row.get("Metodo_Pago", "0"))
+                montos_txt = re.findall(r'\$\s*([\d.,]+)', texto)
+                if montos_txt:
+                    try:
+                        return sum(float(m.replace(",", "")) for m in montos_txt)
+                    except Exception:
+                        pass
+                return 0.0
         
             try:
                 vendedores_dict = {}
@@ -1753,10 +1779,20 @@ else:
                                 nombre_vendedor = vendedores_dict.get(
                                     id_vendedor_str, f"Vendedor {id_vendedor_str}"
                                 )
-                                st.markdown(f"👤 **{v['Cliente']}**\n\n👔 {nombre_vendedor}")
+                                forma_entrega = str(v.get("Forma_Entrega") or "Mostrador").strip()
+                                iconos_entrega = {
+                                    "Mostrador": "🏪",
+                                    "Cadete": "🏍️",
+                                    "Reparto": "🚚",
+                                }
+                                icono_ent = iconos_entrega.get(forma_entrega, "📦")
+                                st.markdown(
+                                    f"👤 **{v['Cliente']}**\n\n"
+                                    f"👔 {nombre_vendedor} &nbsp;|&nbsp; {icono_ent} **{forma_entrega}**"
+                                )
         
                             with c_monto:
-                                monto_numerico = limpiar_monto(v.get("Metodo_Pago", "0"))
+                                monto_numerico = calcular_total_pendiente(v)
                                 st.markdown(f"💰 **Total:**\n\n### ${monto_numerico:,.0f}")
         
                             with c_acciones:
@@ -2817,23 +2853,43 @@ else:
             with col_f2:
                 if st.button("⏳ GUARDAR COMO PENDIENTE", width='stretch'):
                     import json
+                    import math
                     
+                    def limpiar_para_json(obj):
+                        if isinstance(obj, float):
+                            return 0.0 if (math.isnan(obj) or math.isinf(obj)) else obj
+                        if isinstance(obj, dict):
+                            return {k: limpiar_para_json(v) for k, v in obj.items()}
+                        if isinstance(obj, list):
+                            return [limpiar_para_json(x) for x in obj]
+                        if pd.isna(obj):
+                            return None
+                        return obj
+
                     try:
                         lat, lng = None, None
                         link = st.session_state.get("link_maps_entrega", "N/A")
-                        if link and link != "N/A":
-                            coords = extraer_coords_desde_link(link)
+                        if link and str(link).strip() not in ("", "N/A", "nan", "None"):
+                            coords = extraer_coords_desde_link(str(link))
                             if coords:
-                                lat, lng = coords
+                                lat_c, lng_c = float(coords[0]), float(coords[1])
+                                if not (math.isnan(lat_c) or math.isinf(lat_c) or math.isnan(lng_c) or math.isinf(lng_c)):
+                                    lat, lng = lat_c, lng_c
+                        else:
+                            link = "N/A"
         
                         partes_pago_pend = []
                         for p in st.session_state.pagos_split:
                             nro_op = str(p.get("nro_operacion", "")).strip()
+                            monto_p = limpiar_para_json(float(p.get("monto", 0) or 0))
                             if nro_op:
-                                partes_pago_pend.append(f"{p['metodo']} (Op: {nro_op}): ${p['monto']:,.0f}")
+                                partes_pago_pend.append(f"{p['metodo']} (Op: {nro_op}): ${monto_p:,.0f}")
                             else:
-                                partes_pago_pend.append(f"{p['metodo']}: ${p['monto']:,.0f}")
+                                partes_pago_pend.append(f"{p['metodo']}: ${monto_p:,.0f}")
                         desglose_pagos = " | ".join(partes_pago_pend)
+
+                        pagos_limpios = limpiar_para_json(st.session_state.pagos_split)
+                        carrito_limpio = limpiar_para_json(st.session_state.carrito_vta)
         
                         data_to_save = {
                             "Fecha": datetime.now().strftime('%Y-%m-%d'),
@@ -2842,15 +2898,15 @@ else:
                             "ID_Cliente_Pendiente": id_cliente_final,
                             "Vendedor": vendedor_id_final,
                             "Metodo_Pago": desglose_pagos,
-                            "Pagos_JSON": json.dumps(st.session_state.pagos_split),
-                            "Detalle_JSON": json.dumps(st.session_state.carrito_vta),
+                            "Pagos_JSON": json.dumps(pagos_limpios, allow_nan=False),
+                            "Detalle_JSON": json.dumps(carrito_limpio, allow_nan=False),
                             "Forma_Entrega": st.session_state.tipo_entrega,
-                            "Direccion_Entrega": st.session_state.direccion_entrega,
-                            "Link_Maps_Entrega": link,
+                            "Direccion_Entrega": st.session_state.direccion_entrega if st.session_state.tipo_entrega == "Reparto" else "N/A",
+                            "Link_Maps_Entrega": link if st.session_state.tipo_entrega == "Reparto" else "N/A",
                             "Fecha_Entrega": st.session_state.fecha_reparto,
                             "Observaciones": st.session_state.get('observaciones_entrega', ''),
-                            "Latitud": lat,
-                            "Longitud": lng
+                            "Latitud": lat if st.session_state.tipo_entrega == "Reparto" else None,
+                            "Longitud": lng if st.session_state.tipo_entrega == "Reparto" else None
                         }
         
                         if 'id_pendiente_cargado' in st.session_state and st.session_state.id_pendiente_cargado:
