@@ -1864,6 +1864,11 @@ else:
             raw_talles = [t for t in df_prod_modal.get('Talle', pd.Series()).dropna().unique().tolist() if str(t).strip()]
             talles_ordenados = sorted(raw_talles, key=lambda x: orden_talles_ref.index(str(x).upper()) if str(x).upper() in orden_talles_ref else 99)
             talles_modal = [""] + talles_ordenados
+
+            orden_tipo_ref = ["CON ABROJO", "PANTS"]
+            raw_tipos_m = [tp for tp in df_prod_modal.get('Tipo', pd.Series()).dropna().unique().tolist() if str(tp).strip()]
+            tipos_ordenados_m = sorted(raw_tipos_m, key=lambda x: orden_tipo_ref.index(str(x).upper()) if str(x).upper() in orden_tipo_ref else 99)
+            tipos_modal = [""] + tipos_ordenados_m
     
             orden_etapa_ref = ["ETAPA 1", "ETAPA 2", "ETAPA 3", "ETAPA 4", "ESCOLAR", "COMÚN / TODA LA FAMILIA", "COMUN / TODA LA FAMILIA"]
             raw_etapas = [e for e in df_prod_modal.get('Etapa', pd.Series()).dropna().unique().tolist() if str(e).strip()]
@@ -1885,12 +1890,16 @@ else:
                 with col_m3:
                     linea_m = st.selectbox("Línea / Modelo", lineas_modal)
     
-                col_m4, col_m5, col_m6 = st.columns(3)
+                col_m4, col_m5 = st.columns(2)
                 with col_m4:
                     talle_m = st.selectbox("Talle", talles_modal)
                 with col_m5:
-                    etapa_m = st.selectbox("Etapa (Leche)", etapas_modal)
+                    tipo_m = st.selectbox("Tipo (Pañal)", tipos_modal)
+
+                col_m6, col_m7 = st.columns(2)
                 with col_m6:
+                    etapa_m = st.selectbox("Etapa (Leche)", etapas_modal)
+                with col_m7:
                     formato_m = st.selectbox("Formato Leche", formatos_modal)
     
                 btn_guardar_aviso = st.form_submit_button("💾 Guardar en Agenda Pendiente", type="primary")
@@ -1906,6 +1915,7 @@ else:
                         marca_val = marca_m if marca_m and marca_m != "" else None
                         linea_val = linea_m if linea_m and linea_m != "" else None
                         talle_val = talle_m if talle_m and talle_m != "" else None
+                        tipo_val = tipo_m if tipo_m and tipo_m != "" else None
                         etapa_val = etapa_m if etapa_m and etapa_m != "" else None
                         formato_val = formato_m if formato_m and formato_m != "" else None
     
@@ -1918,6 +1928,7 @@ else:
                                 "marca": marca_val,
                                 "linea": linea_val,
                                 "talle": talle_val,
+                                "tipo": tipo_val,
                                 "etapa": etapa_val,
                                 "formato_leche": formato_val,
                                 "estado": "PENDIENTE"
