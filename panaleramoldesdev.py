@@ -230,12 +230,11 @@ else:
                 # --- BOTÓN DE ANULACIÓN (CORREGIDO) ---
                 estado_actual = venta_sel.iloc[0].get('Estado', 'ACTIVA')
                 
-                if estado_actual != "ANULADA":
-                    # 1. Usamos st.button directamente
+                if str(estado_actual).upper() != "ANULADA":
                     if st.button("🚫 ANULAR ESTA VENTA", type="primary"):
                         try:
-                            # Llamamos a la función que ahora valida internamente
-                            exito, mensaje = anular_venta(id_sel)
+                            usuario_logueado = st.session_state.get("usuario_actual", "Desconocido")
+                            exito, mensaje = anular_venta(id_sel, usuario_actual=usuario_logueado)
                             
                             if exito:
                                 st.success(mensaje)
@@ -250,15 +249,27 @@ else:
             else:
                 st.error("Venta no encontrada.")
 
-    def anular_venta(id_vta_a_anular, usuario_actual="Martin"):
+    def anular_venta(id_vta_a_anular, usuario_actual=None):
+        if not usuario_actual:
+            usuario_actual = st.session_state.get("usuario_actual", "Desconocido")
+
         # 0. VALIDACIÓN DE SEGURIDAD CRÍTICA (Evita doble ejecución/clics)
-        vta_check = db.table("VENTAS_CABECERA").select("Estado").eq("ID_Venta", id_vta_a_anular).single().execute()
+        vta_check = (
+            db.table("VENTAS_CABECERA")
+            .select("Estado, Forma_Entrega")
+            .eq("ID_Venta", id_vta_a_anular)
+            .single()
+            .execute()
+        )
         
         if not vta_check.data:
             return False, "❌ La venta no fue encontrada."
             
-        if vta_check.data.get("Estado") == "Anulada":
+        if str(vta_check.data.get("Estado", "")).strip().upper() == "ANULADA":
             return False, "⚠️ Esta venta ya fue anulada previamente. No se realizaron cambios."
+
+        forma_entrega = str(vta_check.data.get("Forma_Entrega", "Mostrador") or "Mostrador").strip()
+        es_reparto = (forma_entrega.lower() == "reparto")
     
         # 1. MARCAR COMO ANULADA INMEDIATAMENTE
         # Se actualiza primero para bloquear segundas llamadas
@@ -272,7 +283,7 @@ else:
         pagos_de_la_venta = db.table("VENTAS_PAGOS").select("*").eq("ID_Venta", id_vta_a_anular).execute().data or []
         
         for p in pagos_de_la_venta:
-            metodo = p["Metodo_Pago"]
+            metodo = str(p["Metodo_Pago"]).strip()
             monto = float(p["Monto"])
             
             # Egreso de caja por la anulación
@@ -282,18 +293,27 @@ else:
                 "Tipo": "Egreso",
                 "Concepto": f"ANULACIÓN Venta {id_vta_a_anular} ({metodo})",
                 "Monto": monto,
-                "Forma_Pago": metodo
+                "Forma_Pago": metodo,
+                "Usuario": str(usuario_actual)
             }).execute()
             
-            # Reversa de compensación (si no fue efectivo)
-            if metodo != "Efectivo":
+            # Reversa de compensación:
+            # - Siempre si es Reparto (incluido Efectivo, porque al vender salió automático de caja)
+            # - Si es Mostrador/Cadete con cualquier método distinto de Efectivo
+            if es_reparto or metodo != "Efectivo":
+                concepto_reversa = (
+                    f"REVERSA RETIRO REPARTO ({metodo.upper()})"
+                    if es_reparto and metodo == "Efectivo"
+                    else f"REVERSA RETIRO {metodo.upper()}"
+                )
                 db.table("CAJA").insert({
                     "ID_Turno": id_turno_actual,
                     "Fecha": datetime.now().isoformat(),
                     "Tipo": "Ingreso",
-                    "Concepto": f"REVERSA RETIRO {metodo.upper()}",
+                    "Concepto": concepto_reversa,
                     "Monto": monto,
-                    "Forma_Pago": metodo
+                    "Forma_Pago": metodo,
+                    "Usuario": str(usuario_actual)
                 }).execute()
     
         # 4. DEVOLUCIÓN DE STOCK Y REGISTRO EN KARDEX (MOVIMIENTOS_STOCK)
@@ -303,7 +323,6 @@ else:
             id_prod = str(item['ID_Producto'])
             cant_vendida = int(item['Cantidad'])
             
-            # Obtener stock actual y nombre del producto desde la BD
             prod_res = db.table("PRODUCTOS").select("Nombre", "Stock_Actual").eq("ID_Producto", id_prod).single().execute()
             
             if prod_res.data:
@@ -311,11 +330,8 @@ else:
                 stock_actual = int(prod_res.data.get('Stock_Actual', 0))
                 stock_nuevo = stock_actual + cant_vendida
                 
-                # A. Actualizar el stock disponible en la tabla PRODUCTOS
                 db.table("PRODUCTOS").update({"Stock_Actual": stock_nuevo}).eq("ID_Producto", id_prod).execute()
     
-                # B. Insertar movimiento en MOVIMIENTOS_STOCK (Kardex)
-                # La cantidad va positiva (+) porque reingresa mercadería
                 db.table("MOVIMIENTOS_STOCK").insert({
                     "id_producto": id_prod,
                     "nombre_producto": nombre_prod,
