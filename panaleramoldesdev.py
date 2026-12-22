@@ -404,28 +404,36 @@ else:
 
     def calcular_y_actualizar_stock_automatico(ids_filtrados=None):
         """
-        Recalcula Stock_Min y Stock_Max basado en las ventas de los últimos 60 días.
-        Si recibe 'ids_filtrados', solo afecta a esa lista de productos.
+        Recalcula Stock_Min (7 días) y Stock_Max (60 días) basado en las ventas
+        válidas (no anuladas) de los últimos 60 días.
         """
         try:
             # 1. Definir rango de fechas (60 días atrás)
             hace_60_dias = (datetime.now() - timedelta(days=60)).strftime('%Y-%m-%d')
     
-            # 2. Traer ventas de los últimos 60 días
-            ventas = db.table("VENTAS_DETALLE").select("ID_Producto, Cantidad, VENTAS_CABECERA(Fecha)").gte("VENTAS_CABECERA.Fecha", hace_60_dias).execute().data
-            
-            # 3. Si se pasaron IDs filtrados, filtramos la lista de productos a procesar
+            # 2. Definir productos objetivo
             if ids_filtrados is not None:
-                # Nos aseguramos de tenerlos como texto/string para comparar bien
                 lista_ids_target = [str(i) for i in ids_filtrados]
             else:
-                # Si no hay filtro, traemos TODOS los productos activos/existentes de la base
-                prods_base = db.table("PRODUCTOS").select("ID_Producto").execute().data
+                prods_base = db.table("PRODUCTOS").select("ID_Producto").execute().data or []
                 lista_ids_target = [str(p['ID_Producto']) for p in prods_base]
     
             if not lista_ids_target:
                 st.warning("No hay productos seleccionados para recalcular.")
                 return False
+    
+            # 3. Traer ventas de los últimos 60 días con INNER JOIN real (!inner)
+            #    y excluyendo ventas anuladas
+            ventas = (
+                db.table("VENTAS_DETALLE")
+                .select("ID_Producto, Cantidad, VENTAS_CABECERA!inner(Fecha, Estado)")
+                .in_("ID_Producto", lista_ids_target)
+                .gte("VENTAS_CABECERA.Fecha", hace_60_dias)
+                .neq("VENTAS_CABECERA.Estado", "Anulada")
+                .execute()
+                .data
+                or []
+            )
     
             # 4. Mapear ventas por producto
             dict_ventas = {str(id_p): 0.0 for id_p in lista_ids_target}
@@ -433,28 +441,24 @@ else:
             if ventas:
                 df_ventas = pd.DataFrame(ventas)
                 df_ventas['ID_Producto'] = df_ventas['ID_Producto'].astype(str)
-                
-                # Filtramos ventas solo de los productos objetivo
-                df_ventas = df_ventas[df_ventas['ID_Producto'].isin(lista_ids_target)]
+                df_ventas['Cantidad'] = pd.to_numeric(df_ventas['Cantidad'], errors='coerce').fillna(0)
     
-                if not df_ventas.empty:
-                    rotacion = df_ventas.groupby('ID_Producto')['Cantidad'].sum().to_dict()
-                    for id_p, cant in rotacion.items():
-                        dict_ventas[id_p] = float(cant)
+                rotacion = df_ventas.groupby('ID_Producto')['Cantidad'].sum().to_dict()
+                for id_p, cant in rotacion.items():
+                    dict_ventas[id_p] = float(cant)
     
             # 5. Calcular y Actualizar en Supabase
             for id_prod, total_vendido in dict_ventas.items():
                 promedio_diario = total_vendido / 60
-                
+    
                 if total_vendido > 0:
                     stock_min = max(1, int(promedio_diario * 7))   # Mínimo para 7 días
-                    stock_max = max(1, int(promedio_diario * 30))  # Máximo para 30 días
+                    stock_max = max(1, int(promedio_diario * 60))  # Máximo para 60 días (2 meses)
                 else:
                     # Si no tuvo ventas en 60 días
                     stock_min = 1
                     stock_max = 0
     
-                # Actualizar en Supabase
                 db.table("PRODUCTOS").update({
                     "Stock_Min": stock_min,
                     "Stock_Max": stock_max
