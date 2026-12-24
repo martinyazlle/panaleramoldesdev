@@ -782,6 +782,7 @@ else:
                 
             texto_whatsapp += linea + "\n"
         
+        st.session_state[f"area_txt_wsp_{fecha}"] = texto_whatsapp
         st.text_area("📋 Copiar para WhatsApp:", value=texto_whatsapp, height=200, key=f"area_txt_wsp_{fecha}")
     
     def extraer_coords_desde_link(link):
