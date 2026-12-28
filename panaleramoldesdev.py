@@ -1257,6 +1257,102 @@ else:
                     st.rerun()
                 except Exception as e:
                     st.error(f"Error técnico al guardar: {e}")
+
+    @st.dialog("📍 Agregar / Editar Direcciones del Cliente", width="large")
+    def abrir_editar_direcciones_pos(cliente_row):
+        def limpiar_str(val):
+            if val is None or pd.isna(val):
+                return ""
+            txt = str(val).strip()
+            return "" if txt.lower() in ("nan", "none", "null") else txt
+
+        id_cli = cliente_row.get("ID_Cliente")
+        nombre_cli = limpiar_str(cliente_row.get("Nombre"))
+        apellido_cli = limpiar_str(cliente_row.get("Apellido"))
+        razon_cli = limpiar_str(cliente_row.get("Razón Social"))
+        etiqueta_cli = razon_cli if razon_cli else f"{nombre_cli} {apellido_cli}".strip()
+
+        st.markdown(f"**Cliente:** {etiqueta_cli} *(ID: {id_cli})*")
+        st.caption("Editá o sumá hasta 3 direcciones. Si pegás un link de Google Maps, vas a ver la vista previa del punto antes de guardar.")
+
+        dir1_init = limpiar_str(cliente_row.get("Direccion_1"))
+        link1_init = limpiar_str(cliente_row.get("Link_Direccion_1"))
+        dir2_init = limpiar_str(cliente_row.get("Direccion_2"))
+        link2_init = limpiar_str(cliente_row.get("Link_Direccion_2"))
+        dir3_init = limpiar_str(cliente_row.get("Direccion_3"))
+        link3_init = limpiar_str(cliente_row.get("Link_Direccion_3"))
+
+        # Dirección 1
+        d1 = st.text_input("Dirección 1*", value=dir1_init, key=f"pos_edit_d1_{id_cli}")
+        l1 = st.text_input("Link Dirección 1 (Google Maps)", value=link1_init, placeholder="Pegá el link y presioná Enter...", key=f"pos_edit_l1_{id_cli}")
+        if limpiar_str(l1):
+            render_preview_mapa_link(l1, "Dirección 1")
+
+        st.divider()
+
+        # Dirección 2
+        d2 = st.text_input("Dirección 2", value=dir2_init, key=f"pos_edit_d2_{id_cli}")
+        l2 = st.text_input("Link Dirección 2 (Google Maps)", value=link2_init, placeholder="Pegá el link y presioná Enter...", key=f"pos_edit_l2_{id_cli}")
+        if limpiar_str(l2):
+            render_preview_mapa_link(l2, "Dirección 2")
+
+        st.divider()
+
+        # Dirección 3
+        d3 = st.text_input("Dirección 3", value=dir3_init, key=f"pos_edit_d3_{id_cli}")
+        l3 = st.text_input("Link Dirección 3 (Google Maps)", value=link3_init, placeholder="Pegá el link y presioná Enter...", key=f"pos_edit_l3_{id_cli}")
+        if limpiar_str(l3):
+            render_preview_mapa_link(l3, "Dirección 3")
+
+        if st.button("💾 Guardar Direcciones", type="primary", use_container_width=True, key=f"btn_save_dirs_{id_cli}"):
+            d1_c, l1_c = limpiar_str(d1), limpiar_str(l1)
+            d2_c, l2_c = limpiar_str(d2), limpiar_str(l2)
+            d3_c, l3_c = limpiar_str(d3), limpiar_str(l3)
+
+            if not d1_c:
+                st.error("⚠️ La Dirección 1 no puede quedar vacía.")
+            elif l1_c and extraer_coords_desde_link(l1_c) is None:
+                st.error("⚠️ El Link de Dirección 1 no contiene coordenadas válidas de Google Maps.")
+            elif l2_c and extraer_coords_desde_link(l2_c) is None:
+                st.error("⚠️ El Link de Dirección 2 no contiene coordenadas válidas de Google Maps.")
+            elif l3_c and extraer_coords_desde_link(l3_c) is None:
+                st.error("⚠️ El Link de Dirección 3 no contiene coordenadas válidas de Google Maps.")
+            else:
+                try:
+                    datos_update = {
+                        "Direccion_1": d1_c.upper(),
+                        "Link_Direccion_1": l1_c,
+                        "Direccion_2": d2_c.upper(),
+                        "Link_Direccion_2": l2_c,
+                        "Direccion_3": d3_c.upper(),
+                        "Link_Direccion_3": l3_c,
+                    }
+                    db.table("CLIENTES").update(datos_update).eq("ID_Cliente", id_cli).execute()
+
+                    usuario_logueado = st.session_state.get("usuario_actual", "Desconocido")
+                    log_auditoria(
+                        tabla="CLIENTES",
+                        accion="UPDATE",
+                        id_entidad=id_cli,
+                        detalles={
+                            "operacion": "Edición rápida de direcciones desde POS",
+                            "antes": {
+                                "Direccion_1": dir1_init, "Link_Direccion_1": link1_init,
+                                "Direccion_2": dir2_init, "Link_Direccion_2": link2_init,
+                                "Direccion_3": dir3_init, "Link_Direccion_3": link3_init,
+                            },
+                            "despues": datos_update
+                        },
+                        usuario=usuario_logueado
+                    )
+
+                    if "df_cli" in st.session_state:
+                        del st.session_state["df_cli"]
+
+                    st.success("✅ ¡Direcciones actualizadas!")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Error al actualizar direcciones: {e}")
     
     # --- CONFIGURACIÓN ESTÉTICA ---
     st.set_page_config(page_title="Pañalera Moldes - ERP", layout="wide")
@@ -2567,16 +2663,34 @@ else:
                         if dir_val and str(dir_val).strip() != "":
                             opciones_map[dir_val] = link_val if link_val else "N/A"
                 
-                if opciones_map:
-                    # Determinamos el índice si la dirección recuperada está en las opciones
-                    lista_dirs = list(opciones_map.keys())
-                    idx_sel = lista_dirs.index(direccion_elegida) if direccion_elegida in lista_dirs else 0
+                # Subcolumnas para alinear el selector y el botón "+"
+                with col_e2:
+                    c_dir_sel, c_dir_btn = st.columns([5, 1], vertical_alignment="bottom")
                     
-                    seleccion = col_e2.selectbox("Seleccionar dirección", lista_dirs, index=idx_sel)
-                    direccion_elegida = seleccion
-                    link_elegido = opciones_map[seleccion]
-                else:
-                    direccion_elegida = col_e2.text_input("Dirección de entrega", value=direccion_elegida)
+                    with c_dir_sel:
+                        if opciones_map:
+                            # Determinamos el índice si la dirección recuperada está en las opciones
+                            lista_dirs = list(opciones_map.keys())
+                            idx_sel = lista_dirs.index(direccion_elegida) if direccion_elegida in lista_dirs else 0
+                            
+                            seleccion = st.selectbox("Seleccionar dirección", lista_dirs, index=idx_sel)
+                            direccion_elegida = seleccion
+                            link_elegido = opciones_map[seleccion]
+                        else:
+                            direccion_elegida = st.text_input("Dirección de entrega", value=direccion_elegida)
+
+                    with c_dir_btn:
+                        # Deshabilitamos el botón si no hay un cliente registrado seleccionado (ej. Cliente Mostrador)
+                        id_cli_sel = str(cliente_sel_row.get("ID_Cliente", "0")) if cliente_sel_row is not None else "0"
+                        puede_editar = (cliente_sel_row is not None and id_cli_sel not in ("0", "1"))
+                        if st.button(
+                            "➕",
+                            key="btn_pos_editar_dirs",
+                            help="Agregar o editar direcciones del cliente seleccionado",
+                            disabled=not puede_editar,
+                            use_container_width=True,
+                        ):
+                            abrir_editar_direcciones_pos(cliente_sel_row)
 
             observaciones_vta = st.text_input(
                 "📝 Observaciones / Notas para el Repartidor", 
